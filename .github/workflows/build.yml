@@ -1,0 +1,101 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: apk
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Siapkan proyek dan kunci tanda tangan
+        run: |
+          if [ -f LocalVideoAIStudio.zip ]; then
+            unzip -oq LocalVideoAIStudio.zip -x '.github/*'
+            rm LocalVideoAIStudio.zip
+          fi
+          if [ ! -f signing/debug.keystore ]; then
+            mkdir -p signing
+            keytool -genkeypair -keystore signing/debug.keystore -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Local Video AI"
+          fi
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          git add -A
+          git diff --cached --quiet || git commit -qm "Ekstrak proyek dan simpan kunci tanda tangan"
+          git push -q || echo "Peringatan: tidak bisa menyimpan ke repositori"
+
+      - name: Uji logika inti
+        run: |
+          mkdir -p /tmp/test
+          for j in junit/junit/4.13.2/junit-4.13.2.jar org/hamcrest/hamcrest-core/1.3/hamcrest-core-1.3.jar; do
+            curl -sSfL -o "/tmp/test/$(basename $j)" "https://repo1.maven.org/maven2/$j"
+          done
+          CP="/tmp/test/junit-4.13.2.jar:/tmp/test/hamcrest-core-1.3.jar"
+          javac -encoding UTF-8 -d /tmp/test -cp "$CP" app/src/main/java/id/localvideo/studio/core/*.java \
+            app/src/test/java/id/localvideo/studio/core/CoreTest.java
+          java -cp "/tmp/test:$CP" org.junit.runner.JUnitCore id.localvideo.studio.core.CoreTest
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Pasang SDK, NDK, CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" \
+            "ndk;27.2.12479018" "cmake;3.22.1" >/dev/null || true
+      - name: Ambil mesin AI
+        run: sh tools/fetch_engine.sh
+      - name: Build APK
+        run: gradle --no-daemon assembleDebug -PbuildNumber=${{ github.run_number }}
+
+      - name: Terbitkan APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk LocalVideoAIStudio.apk
+          TAG="v1.0.${{ github.run_number }}"
+          gh release create "$TAG" LocalVideoAIStudio.apk --title "Local Video AI Studio $TAG" \
+            --notes "Unduh LocalVideoAIStudio.apk di bawah. Hasil uji mesin menyusul (log-uji.txt, hasil-uji-*.png)." \
+            || gh release upload "$TAG" LocalVideoAIStudio.apk --clobber
+
+  uji-mesin:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - name: Ekstrak bila perlu
+        run: if [ -f LocalVideoAIStudio.zip ]; then unzip -oq LocalVideoAIStudio.zip -x '.github/*'; fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ambil mesin AI
+        run: sh tools/fetch_engine.sh
+      - name: Inferensi nyata dengan model asli
+        shell: bash
+        run: sh ci/e2e/run.sh 2>&1 | tee log-uji.txt
+      - name: Lampirkan hasil ke halaman rilis
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in log-uji.txt hasil-uji-*.png; do
+            if [ -f "$f" ]; then gh release upload "v1.0.${{ github.run_number }}" "$f" --clobber; fi
+          done
