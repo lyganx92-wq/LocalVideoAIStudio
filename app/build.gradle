@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'id.localvideo.studio'
+    compileSdk 35
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId 'id.localvideo.studio'
+        minSdk 30
+        targetSdk 35
+        def build = (project.findProperty('buildNumber') ?: '1') as int
+        versionCode build
+        versionName "1.0.$build"
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DCMAKE_BUILD_TYPE=Release', '-DANDROID_STL=c++_static'
+                targets 'lvbridge'
+            }
+        }
+    }
+
+    // Kunci tanda tangan dibuat sekali oleh CI dan disimpan di repositori pengguna,
+    // supaya APK versi baru bisa memperbarui yang lama.
+    signingConfigs {
+        debug {
+            def key = rootProject.file('signing/debug.keystore')
+            if (key.exists()) storeFile key
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint { abortOnError false }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}

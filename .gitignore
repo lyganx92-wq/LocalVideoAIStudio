@@ -1,0 +1,11 @@
+build/
+.gradle/
+.cxx/
+third_party/
+local.properties
+build-host/
+build-java/
+e2e-models/
+*.log
+log-uji.txt
+hasil-uji-*.png
